@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 class BackgroundService : Service() {
+
     companion object {
         const val ACTION_START = "com.watchdog.commandcenter.START"
         private const val CHANNEL_ID = "watchdog_background"
@@ -20,90 +21,91 @@ class BackgroundService : Service() {
     }
 
     private val running = AtomicBoolean(false)
-    @Volatile private var cpuDutyPercent = 25
-    private var cpuThread: Thread? = null
-    private var ramReservation: ByteArray? = null
+
+    @Volatile
+    private var thermalStatus = PowerManager.THERMAL_STATUS_NONE
+
+    private var workerThread: Thread? = null
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
-        // Allocazione-obiettivo: Android può comunque recuperare memoria quando necessario.
-        ramReservation = ByteArray(80 * 1024 * 1024)
         startThermalMonitoring()
-        startCpuWorker()
+        startWorker()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_START && !running.get()) startCpuWorker()
+        if (intent?.action == ACTION_START && !running.get()) {
+            startWorker()
+        }
         return START_STICKY
     }
 
-    private fun startCpuWorker() {
+    private fun startWorker() {
         if (!running.compareAndSet(false, true)) return
-        cpuThread = thread(name = "WatchdogCpuWorker", isDaemon = true) {
-            var accumulator = 0L
+
+        workerThread = thread(name = "WatchdogWorker", isDaemon = true) {
             while (running.get()) {
-                val duty = cpuDutyPercent.coerceIn(1, 30)
-                val cycleMs = 200L
-                val workMs = (cycleMs * duty / 100).coerceAtLeast(2L)
-                val until = System.nanoTime() + workMs * 1_000_000L
-                while (running.get() && System.nanoTime() < until) {
-                    accumulator = accumulator * 1664525L + 1013904223L
-                }
                 try {
-                    Thread.sleep(cycleMs - workMs)
+                    // Qui metti il lavoro vero del servizio.
+                    // Esempio: controllo periodico leggero ogni secondo.
+                    Thread.sleep(1000)
                 } catch (_: InterruptedException) {
-                    // Il ciclo viene terminato da onDestroy.
+                    break
                 }
             }
-            // Evita che il compilatore elimini il lavoro del ciclo.
-            if (accumulator == Long.MIN_VALUE) android.util.Log.d("Watchdog", "CPU worker")
         }
     }
 
     private fun startThermalMonitoring() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val power = getSystemService(POWER_SERVICE) as PowerManager
-            val listener = PowerManager.OnThermalStatusChangedListener { status ->
-                // Nessun arresto a tempo: il carico viene ridotto progressivamente se il
-                // dispositivo si scalda, e torna al livello base quando la temperatura cala.
-                cpuDutyPercent = when {
-                    status >= PowerManager.THERMAL_STATUS_CRITICAL -> 1
-                    status >= PowerManager.THERMAL_STATUS_SEVERE -> 3
-                    status >= PowerManager.THERMAL_STATUS_MODERATE -> 8
-                    status >= PowerManager.THERMAL_STATUS_LIGHT -> 15
-                    else -> 25
-                }
-                updateNotification()
-            }
-            thermalListener = listener
-            power.addThermalStatusListener(mainExecutor, listener)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+
+        val power = getSystemService(POWER_SERVICE) as PowerManager
+        val listener = PowerManager.OnThermalStatusChangedListener { status ->
+            thermalStatus = status
+            updateNotification()
         }
+
+        thermalListener = listener
+        power.addThermalStatusChangedListener(listener)
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID, "Watchdog background service", NotificationManager.IMPORTANCE_LOW
-            ).apply { description = "Stato del servizio Watchdog" }
-            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
-        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Watchdog Background",
+            NotificationManager.IMPORTANCE_LOW
+        )
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(channel)
     }
 
     private fun buildNotification(): Notification {
-        val openApp = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val openIntent = Intent(this, MainActivity::class.java)
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
-        return builder.setContentTitle("Watchdog.exe attivo")
-            .setContentText("Carico CPU controllato: ${cpuDutyPercent}% · RAM obiettivo 80 MB")
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        return builder
+            .setContentTitle("Watchdog.exe attivo")
+            .setContentText("Stato termico: $thermalStatus")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)
-            .setContentIntent(openApp)
+            .setContentIntent(open)
             .build()
     }
 
@@ -114,16 +116,9 @@ class BackgroundService : Service() {
 
     override fun onDestroy() {
         running.set(false)
-        cpuThread?.interrupt()
-        cpuThread = null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val listener = thermalListener
-            if (listener != null) {
-                val power = getSystemService(POWER_SERVICE) as PowerManager
-                power.removeThermalStatusChangedListener(listener)
-            }
-        }
-        ramReservation = null
+        workerThread?.interrupt()
+        workerThread = null
+        thermalListener = null
         super.onDestroy()
     }
 
