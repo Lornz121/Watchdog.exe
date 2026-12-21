@@ -8,7 +8,6 @@ import android.app.Service
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -21,18 +20,12 @@ class BackgroundService : Service() {
     }
 
     private val running = AtomicBoolean(false)
-
-    @Volatile
-    private var thermalStatus = PowerManager.THERMAL_STATUS_NONE
-
     private var workerThread: Thread? = null
-    private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
-        startThermalMonitoring()
         startWorker()
     }
 
@@ -56,15 +49,6 @@ class BackgroundService : Service() {
             }
         }
     }
-
-    private fun startThermalMonitoring() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-
-        val power = getSystemService(POWER_SERVICE) as PowerManager
-        val listener = PowerManager.OnThermalStatusChangedListener { status ->
-            thermalStatus = status
-            updateNotification()
-        }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -96,23 +80,17 @@ class BackgroundService : Service() {
 
         return builder
             .setContentTitle("Watchdog.exe attivo")
-            .setContentText("Stato termico: $thermalStatus")
+            .setContentText("Servizio in esecuzione")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)
             .setContentIntent(open)
             .build()
     }
 
-    private fun updateNotification() {
-        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, buildNotification())
-    }
-
     override fun onDestroy() {
         running.set(false)
         workerThread?.interrupt()
         workerThread = null
-        thermalListener = null
         super.onDestroy()
     }
 
