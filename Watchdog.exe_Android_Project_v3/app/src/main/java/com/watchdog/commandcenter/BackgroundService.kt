@@ -49,8 +49,6 @@ class BackgroundService : Service() {
         workerThread = thread(name = "WatchdogWorker", isDaemon = true) {
             while (running.get()) {
                 try {
-                    // Qui metti il lavoro vero del servizio.
-                    // Esempio: controllo periodico leggero ogni secondo.
                     Thread.sleep(1000)
                 } catch (_: InterruptedException) {
                     break
@@ -69,7 +67,7 @@ class BackgroundService : Service() {
         }
 
         thermalListener = listener
-        power.addThermalStatusChangedListener(listener)
+        power.addThermalStatusChangedListener(mainExecutor, listener)
     }
 
     private fun createNotificationChannel() {
